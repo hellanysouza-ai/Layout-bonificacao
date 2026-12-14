@@ -230,11 +230,12 @@ tfoot td.r{text-align:right}
     </div>
     <div class="upload-box" id="dropZone">
       <div class="upload-icon">📂</div>
-      <h2>Envie a planilha de produção</h2>
-      <p>Arraste e solte o arquivo aqui, ou clique para selecionar</p>
-      <button class="btn-up" onclick="document.getElementById('fileInput').click()">Selecionar Arquivo</button>
-      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.xml">
-      <div class="upload-hint">Formatos aceitos: .xlsx · .xls · .csv · .xml (Excel XML)</div>
+      <h2>Envie as planilhas de produção</h2>
+      <p>Arraste e solte um ou mais arquivos aqui, ou clique para selecionar</p>
+      <button class="btn-up" onclick="document.getElementById('fileInput').click()">Selecionar Arquivos</button>
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv,.xml" multiple>
+      <input type="file" id="fileInputAdd" accept=".xlsx,.xls,.csv,.xml" multiple style="display:none">
+      <div class="upload-hint">Formatos aceitos: .xlsx · .xls · .csv · .xml (Excel XML) · vários arquivos de uma vez</div>
     </div>
   </div>
 </div>
@@ -259,6 +260,7 @@ tfoot td.r{text-align:right}
           <span class="bonus-pct-label">%</span>
         </div>
       </div>
+      <button class="btn-novo" onclick="document.getElementById('fileInputAdd').click()">＋ Adicionar planilha(s)</button>
       <button class="btn-novo" onclick="novoArquivo()">↑ Nova planilha</button>
     </div>
 
@@ -551,41 +553,87 @@ function pillStatus(s) {
 const dz = document.getElementById('dropZone');
 dz.addEventListener('dragover', e=>{e.preventDefault();dz.classList.add('drag')});
 dz.addEventListener('dragleave', ()=>dz.classList.remove('drag'));
-dz.addEventListener('drop', e=>{e.preventDefault();dz.classList.remove('drag');if(e.dataTransfer.files[0])lerArquivo(e.dataTransfer.files[0])});
-document.getElementById('fileInput').addEventListener('change', e=>{if(e.target.files[0])lerArquivo(e.target.files[0])});
+dz.addEventListener('drop', e=>{e.preventDefault();dz.classList.remove('drag');if(e.dataTransfer.files.length)lerArquivos(e.dataTransfer.files,false)});
+document.getElementById('fileInput').addEventListener('change', e=>{if(e.target.files.length)lerArquivos(e.target.files,false)});
+document.getElementById('fileInputAdd').addEventListener('change', e=>{if(e.target.files.length)lerArquivos(e.target.files,true)});
 
-function lerArquivo(file) {
+let ARQUIVOS = []; // arquivos já carregados: {nome, tam, linhas}
+
+// Lê UM arquivo e devolve as linhas (Promise)
+function lerLinhas(file) {
+  return new Promise((resolve, reject) => {
+    const ext = file.name.split('.').pop().toLowerCase();
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler "'+file.name+'".'));
+    if (ext === 'xml') {
+      // XML do Excel (SpreadsheetML) — lê como texto e parseia manualmente
+      reader.onload = e => {
+        try { resolve(parseXmlExcel(e.target.result)); }
+        catch(err) { reject(new Error('Erro ao ler XML "'+file.name+'": '+err.message)); }
+      };
+      reader.readAsText(file, 'utf-8');
+    } else {
+      // xlsx / xls / csv — SheetJS
+      reader.onload = e => {
+        try {
+          const wb = XLSX.read(new Uint8Array(e.target.result), {type:'array', cellDates:true});
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          resolve(XLSX.utils.sheet_to_json(ws, {defval:'', raw:false}));
+        } catch(err) { reject(new Error('Erro ao ler "'+file.name+'": '+err.message)); }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+  });
+}
+
+// Chave para detectar o mesmo registro vindo de arquivos diferentes
+function chaveRegistro(r) {
+  return [r.cod,r.segurado,r.operadora,r.boleto,r.status,r.periodo,r.assinatura,r.modalidade,r.plano].join('|').toLowerCase();
+}
+
+// Lê vários arquivos e junta tudo. anexar=true mantém o que já está carregado.
+async function lerArquivos(fileList, anexar) {
+  const files = Array.from(fileList);
+  if (!files.length) return;
+
+  const acumulado = anexar ? DATA.slice() : [];
+  const arqs      = anexar ? ARQUIVOS.slice() : [];
+  const avisos    = [];
+
   document.getElementById('uploadArea').style.display='none';
+  document.getElementById('dashArea').style.display='none';
   document.getElementById('loadingMsg').style.display='block';
 
-  const ext = file.name.split('.').pop().toLowerCase();
+  try {
+    for (const f of files) {
+      if (arqs.some(a => a.nome===f.name && a.tam===f.size)) { avisos.push('"'+f.name+'" já estava carregado — ignorado.'); continue; }
+      const rows = await lerLinhas(f);
+      if (!rows.length) throw new Error('"'+f.name+'" está vazio ou sem dados.');
+      const recs = rowsParaRegistros(rows, f.name);
+      if (!recs.length) throw new Error('"'+f.name+'" não tem registros válidos.');
 
-  // XML do Excel (SpreadsheetML) — lê como texto e parseia manualmente
-  if (ext === 'xml') {
-    const reader = new FileReader();
-    reader.onload = e => {
-      try {
-        const rows = parseXmlExcel(e.target.result);
-        if (!rows.length) { alert('Arquivo XML vazio ou sem dados.'); resetUpload(); return; }
-        processarDados(rows);
-      } catch(err) { alert('Erro ao ler XML: ' + err.message); resetUpload(); }
-    };
-    reader.readAsText(file, 'utf-8');
-    return;
+      // evita contar duas vezes o mesmo registro presente em arquivos diferentes
+      const vistos = new Set(acumulado.map(chaveRegistro));
+      const novos  = recs.filter(r => !vistos.has(chaveRegistro(r)));
+      const dup    = recs.length - novos.length;
+      if (dup) avisos.push('"'+f.name+'": '+dup+' registro(s) repetido(s) de outro arquivo foram ignorados.');
+
+      acumulado.push(...novos);
+      arqs.push({nome:f.name, tam:f.size, linhas:novos.length});
+    }
+    if (!acumulado.length) throw new Error('Nenhum registro válido.');
+    DATA = acumulado;
+    ARQUIVOS = arqs;
+    finalizarDados();
+    if (avisos.length) alert(avisos.join('\n'));
+  } catch(err) {
+    alert(err.message);
+    if (anexar && DATA.length) {
+      document.getElementById('loadingMsg').style.display='none';
+      document.getElementById('dashArea').style.display='block';
+      document.getElementById('fileInputAdd').value='';
+    } else resetUpload();
   }
-
-  // xlsx / xls / csv — SheetJS
-  const reader = new FileReader();
-  reader.onload = e => {
-    try {
-      const wb = XLSX.read(new Uint8Array(e.target.result), {type:'array', cellDates:true});
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(ws, {defval:'', raw:false});
-      if (!rows.length) { alert('Planilha vazia.'); resetUpload(); return; }
-      processarDados(rows);
-    } catch(err) { alert('Erro ao ler: ' + err.message); resetUpload(); }
-  };
-  reader.readAsArrayBuffer(file);
 }
 
 // ─── PARSER XML SPREADSHEETML ────────────────────────────────
@@ -703,14 +751,15 @@ function sortPeriodos(arr) {
   });
 }
 
-function processarDados(rows) {
+// Converte as linhas de UM arquivo em registros (cada arquivo usa seus próprios cabeçalhos)
+function rowsParaRegistros(rows, nomeArq) {
   const headers = Object.keys(rows[0]);
   const col={};
   for(const[campo,keys]of Object.entries(MAPA)) col[campo]=findCol(headers,keys);
 
-  if(!col.operadora||!col.cod){alert('Não foi possível identificar as colunas obrigatórias (Operadora e Cód. corretor).');resetUpload();return;}
+  if(!col.operadora||!col.cod) throw new Error('"'+nomeArq+'": não foi possível identificar as colunas obrigatórias (Operadora e Cód. corretor).');
 
-  DATA = rows.map(r=>({
+  const recs = rows.map(r=>({
     segurado:   col.segurado  ?String(r[col.segurado]  ||'').trim():'—',
     cod:        col.cod       ?String(r[col.cod]       ||'').trim():'—',
     corretor:   col.corretor  ?String(r[col.corretor]  ||'').trim():'—',
@@ -727,12 +776,17 @@ function processarDados(rows) {
     loja:         col.loja         ? String(r[col.loja]        ||'').trim() : '',
   })).filter(r=>r.cod&&r.operadora);
 
-  DATA.forEach(r=>r.statusKey=classifyStatus(r.status));
+  recs.forEach(r=>{ r.statusKey=classifyStatus(r.status); r.arquivo=nomeArq; });
+  return recs;
+}
 
-  if(!DATA.length){alert('Nenhum registro válido.');resetUpload();return;}
-
-  document.getElementById('infoNome').textContent = DATA[0].corretor||'—';
-  document.getElementById('infoCod').textContent  = 'Código '+DATA[0].cod;
+// Monta o dashboard a partir de DATA (já com todos os arquivos juntos)
+function finalizarDados() {
+  const cods = [...new Set(DATA.map(r=>r.cod))];
+  const info = ARQUIVOS.length>1 ? ' · '+ARQUIVOS.length+' arquivos' : '';
+  document.getElementById('infoNome').textContent = cods.length===1 ? (DATA[0].corretor||'—') : cods.length+' corretores';
+  document.getElementById('infoCod').textContent  = (cods.length===1 ? 'Código '+DATA[0].cod : 'Múltiplos códigos') + info;
+  document.getElementById('infoCod').title = ARQUIVOS.map(a=>a.nome+' ('+a.linhas+' registros)').join('\n');
 
   // popular selects
   const periodos   = sortPeriodos([...new Set(DATA.map(r=>r.periodo))].filter(Boolean));
@@ -1349,7 +1403,9 @@ function novoArquivo(){
   document.getElementById('dashArea').style.display='none';
   document.getElementById('uploadArea').style.display='block';
   document.getElementById('fileInput').value='';
+  document.getElementById('fileInputAdd').value='';
   DATA=[];
+  ARQUIVOS=[];
 }
 
 // ══════════════════════════════════════════════════════════════
