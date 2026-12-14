@@ -422,6 +422,7 @@ tfoot td.r{text-align:right}
           </div>
         </div>
         <button class="btn-r" onclick="resetRapport()">✕ Limpar</button>
+        <button class="btn-export" onclick="exportarRapport()">⬇ Exportar Excel</button>
       </div>
 
       <!-- KPIs -->
@@ -1586,6 +1587,113 @@ function setRapportTab(n) {
     b.classList.toggle('active', i === n - 1 && i < 2);
   });
   renderBonifRapport();
+}
+
+// ─── EXPORTAR VENDAS APURADAS (RAPPORT) ─────────────────────────
+function exportarRapport() {
+  const per    = document.getElementById('fRapportPeriodo')?.value || '';
+  const tabela = RAPPORT_TABELA_ATIVA;
+  const vendas = DATA.filter(r => r.statusKey==='implantada' && (!per || r.periodo===per));
+  if (!vendas.length) { alert('Nenhuma venda implantada para exportar.'); return; }
+
+  const cache = {};
+  const linhas = vendas.map(r => {
+    const k = (r.operadora+'||'+r.modalidade).toLowerCase();
+    if (!(k in cache)) {
+      const ent = findRapportEntries(r.operadora, r.modalidade);
+      cache[k] = ent.length ? { ent, pct: getRapportPct(ent, tabela) } : null;
+    }
+    const m = cache[k];
+    const ok = m && m.pct != null;
+    return {
+      cod:r.cod, corretor:r.corretor, segurado:r.segurado, operadora:r.operadora, modalidade:r.modalidade,
+      plano:r.plano, periodo:r.periodo, assinatura:r.assinatura,
+      empresa: ok ? m.ent[0].e + (m.ent.length>1 ? ' (+'+(m.ent.length-1)+' faixas)' : '') : 'SEM REGRA NA TABELA',
+      secao: ok ? m.ent[0].s : '—', pct: ok ? m.pct : 0, boleto: r.boleto, bonus: ok ? r.boleto*m.pct : 0,
+      arquivo: r.arquivo||''
+    };
+  }).sort((a,b)=> String(a.corretor).localeCompare(String(b.corretor)) || String(a.cod).localeCompare(String(b.cod)));
+
+  const PURPLE='743764', GOLD='FFD040';
+  const thin={style:'thin',color:{rgb:'D9CDE0'}};
+  const bord={top:thin,bottom:thin,left:thin,right:thin};
+  const stTit ={font:{bold:true,sz:14,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:PURPLE}},alignment:{vertical:'center'}};
+  const stSub ={font:{sz:10,color:{rgb:PURPLE}},fill:{fgColor:{rgb:'F4F1F8'}}};
+  const stHead={font:{bold:true,color:{rgb:PURPLE}},fill:{fgColor:{rgb:GOLD}},alignment:{horizontal:'center',vertical:'center',wrapText:true},border:bord};
+  const stTxt ={border:bord,alignment:{vertical:'center'}};
+  const stBad ={border:bord,font:{color:{rgb:'B3261E'},bold:true}};
+  const stMoney={border:bord,numFmt:'"R$" #,##0.00'};
+  const stPct ={border:bord,numFmt:'0.##%',alignment:{horizontal:'center'}};
+  const stTot ={font:{bold:true,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:PURPLE}},border:bord};
+  const stTotM={font:{bold:true,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:PURPLE}},border:bord,numFmt:'"R$" #,##0.00'};
+  const C=(v,s,t)=>({v,t:t||(typeof v==='number'?'n':'s'),s});
+  const colL=i=>String.fromCharCode(65+i);
+
+  const tabNome = tabela===1 ? 'Tabela 1 (Internos)' : 'Tabela 2 (Externos)';
+  const agora = new Date().toLocaleDateString('pt-BR');
+  const sub = 'Vendas implantadas · '+tabNome+' · '+(per||'Todos os períodos')+' · gerado em '+agora;
+
+  // ── Aba 1: Vendas ─────────────────────────────────────────────
+  const H1=['Cód. corretor','Corretor','Segurado','Operadora','Modalidade','Plano','Período','Assinatura','Empresa Rapport','Seção','% Rapport','Valor boleto','Bônus Rapport','Arquivo'];
+  const ws1={}, N1=H1.length;
+  ws1['A1']=C('Bônus Rapport — Vendas apuradas',stTit); for(let c=1;c<N1;c++) ws1[colL(c)+'1']=C('',stTit);
+  ws1['A2']=C(sub,stSub); for(let c=1;c<N1;c++) ws1[colL(c)+'2']=C('',stSub);
+  H1.forEach((h,c)=>ws1[colL(c)+'3']=C(h,stHead));
+  linhas.forEach((l,i)=>{
+    const r=i+4, bad=l.secao==='—';
+    const vals=[l.cod,l.corretor,l.segurado,l.operadora,l.modalidade,l.plano,l.periodo,l.assinatura,l.empresa,l.secao];
+    vals.forEach((v,c)=>ws1[colL(c)+r]=C(v,(bad&&c===8)?stBad:stTxt));
+    ws1['K'+r]=C(l.pct,stPct);
+    ws1['L'+r]=C(l.boleto,stMoney);
+    ws1['M'+r]={t:'n',v:l.bonus,f:'L'+r+'*K'+r,s:stMoney};
+    ws1['N'+r]=C(l.arquivo,stTxt);
+  });
+  const t1=linhas.length+4, f1=4, l1=linhas.length+3;
+  ws1['A'+t1]=C('TOTAL',stTot); for(let c=1;c<N1;c++) ws1[colL(c)+t1]=C('',stTot);
+  ws1['L'+t1]={t:'n',v:linhas.reduce((s,l)=>s+l.boleto,0),f:'SUM(L'+f1+':L'+l1+')',s:stTotM};
+  ws1['M'+t1]={t:'n',v:linhas.reduce((s,l)=>s+l.bonus,0),f:'SUM(M'+f1+':M'+l1+')',s:stTotM};
+  ws1['!ref']='A1:'+colL(N1-1)+t1;
+  ws1['!cols']=[{wch:13},{wch:28},{wch:28},{wch:22},{wch:14},{wch:22},{wch:10},{wch:12},{wch:34},{wch:12},{wch:10},{wch:15},{wch:15},{wch:26}];
+  ws1['!merges']=[{s:{r:0,c:0},e:{r:0,c:N1-1}},{s:{r:1,c:0},e:{r:1,c:N1-1}}];
+  ws1['!rows']=[{hpt:24},{hpt:16},{hpt:28}];
+  ws1['!freeze']={xSplit:0,ySplit:3};
+  ws1['!autofilter']={ref:'A3:'+colL(N1-1)+l1};
+
+  // ── Aba 2: Resumo por corretor ────────────────────────────────
+  const grp={};
+  linhas.forEach(l=>{
+    const k=l.cod+'|'+l.corretor;
+    if(!grp[k]) grp[k]={cod:l.cod,corretor:l.corretor,qtd:0,semRegra:0,val:0,bonus:0};
+    grp[k].qtd++; grp[k].val+=l.boleto; grp[k].bonus+=l.bonus;
+    if(l.secao==='—') grp[k].semRegra++;
+  });
+  const res=Object.values(grp).sort((a,b)=>b.bonus-a.bonus);
+  const H2=['Cód. corretor','Corretor','Vendas implantadas','Sem regra na tabela','Valor base','Bônus Rapport'];
+  const ws2={}, N2=H2.length;
+  ws2['A1']=C('Bônus Rapport — Resumo por corretor',stTit); for(let c=1;c<N2;c++) ws2[colL(c)+'1']=C('',stTit);
+  ws2['A2']=C(sub,stSub); for(let c=1;c<N2;c++) ws2[colL(c)+'2']=C('',stSub);
+  H2.forEach((h,c)=>ws2[colL(c)+'3']=C(h,stHead));
+  res.forEach((g,i)=>{
+    const r=i+4;
+    ws2['A'+r]=C(g.cod,stTxt); ws2['B'+r]=C(g.corretor,stTxt);
+    ws2['C'+r]=C(g.qtd,{border:bord,alignment:{horizontal:'center'}});
+    ws2['D'+r]=C(g.semRegra,{border:bord,alignment:{horizontal:'center'},font:g.semRegra?{color:{rgb:'B3261E'},bold:true}:{}});
+    ws2['E'+r]=C(g.val,stMoney); ws2['F'+r]=C(g.bonus,stMoney);
+  });
+  const t2=res.length+4, l2=res.length+3;
+  ws2['A'+t2]=C('TOTAL',stTot); ws2['B'+t2]=C('',stTot);
+  ['C','D'].forEach(c=>ws2[c+t2]={t:'n',v:res.reduce((s,g)=>s+(c==='C'?g.qtd:g.semRegra),0),f:'SUM('+c+'4:'+c+l2+')',s:stTot});
+  ['E','F'].forEach(c=>ws2[c+t2]={t:'n',v:res.reduce((s,g)=>s+(c==='E'?g.val:g.bonus),0),f:'SUM('+c+'4:'+c+l2+')',s:stTotM});
+  ws2['!ref']='A1:'+colL(N2-1)+t2;
+  ws2['!cols']=[{wch:14},{wch:32},{wch:18},{wch:18},{wch:16},{wch:16}];
+  ws2['!merges']=[{s:{r:0,c:0},e:{r:0,c:N2-1}},{s:{r:1,c:0},e:{r:1,c:N2-1}}];
+  ws2['!rows']=[{hpt:24},{hpt:16},{hpt:28}];
+
+  const XS = window.XLSXStyle || XLSX;
+  const wb = XS.utils.book_new();
+  XS.utils.book_append_sheet(wb, ws2, 'Resumo por corretor');
+  XS.utils.book_append_sheet(wb, ws1, 'Vendas');
+  XS.writeFile(wb, 'bonus_rapport_T'+tabela+'_'+(per?per.replace('/','_'):'todos')+'.xlsx');
 }
 
 function resetRapport() {
